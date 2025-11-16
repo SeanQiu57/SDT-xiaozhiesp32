@@ -6,6 +6,28 @@ config OTA_URL
     help
         The application will access this URL to check for new firmwares and server address.
 
+menu "Default WiFi Configuration"
+    config ENABLE_DEFAULT_WIFI
+        bool "Enable default WiFi"
+        default n
+        help
+            Enable default WiFi configuration. The default WiFi will be added only once on first boot.
+            
+    config DEFAULT_WIFI_SSID
+        string "Default WiFi SSID"
+        depends on ENABLE_DEFAULT_WIFI
+        default ""
+        help
+            Default WiFi SSID to connect when no saved WiFi found.
+            This will only be saved to NVS on first boot.
+            
+    config DEFAULT_WIFI_PASSWORD
+        string "Default WiFi Password"
+        depends on ENABLE_DEFAULT_WIFI
+        default ""
+        help
+            Default WiFi password.
+endmenu
 
 choice
     prompt "语言选择"

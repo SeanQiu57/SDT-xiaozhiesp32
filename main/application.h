@@ -85,7 +85,7 @@ public:
 private:
     Application();
     ~Application();
-    ListeningMode listening_mode_ = kListeningModeAutoStop;
+    ListeningMode listening_mode_ = kListeningModeManualStop;
 
 #if CONFIG_USE_WAKE_WORD_DETECT
     WakeWordDetect wake_word_detect_;

@@ -10,6 +10,7 @@
 #include "font_awesome_symbols.h"
 #include "iot/thing_manager.h"
 #include "assets/lang_config.h"
+#include "settings.h"
 
 #include <cstring>
 #include <esp_log.h>
@@ -73,6 +74,7 @@ Application::~Application()
 
 void Application::CheckNewVersion()
 {
+
     const int MAX_RETRY = 10;
     int retry_count = 0;
     int retry_delay = 10; // 初始重试延迟为10秒
@@ -81,6 +83,7 @@ void Application::CheckNewVersion()
     {
         SetDeviceState(kDeviceStateActivating);
         auto display = Board::GetInstance().GetDisplay();
+        display->SetEmotion("loading");
         display->SetStatus(Lang::Strings::CHECKING_NEW_VERSION);
 
         if (!ota_.CheckVersion())
@@ -322,7 +325,7 @@ void Application::ToggleChatState()
                 return;
             }
 
-            SetListeningMode(realtime_chat_enabled_ ? kListeningModeManualStop : kListeningModeAutoStop); });
+            SetListeningMode(kListeningModeManualStop); });
     }
     else if (device_state_ == kDeviceStateSpeaking)
     {
@@ -362,7 +365,12 @@ void Application::StartListening()
                 {
                     return;
                 }
+                // 连接成功后回到 Idle，不自动进入 Listening
+                // 用户需要保持按住按钮才能真正开始聆听
+                SetDeviceState(kDeviceStateIdle);
+                return;
             }
+            // WebSocket 已连接，直接进入 Listening
             SetDeviceState(kDeviceStateListening); });
     }
     else if (device_state_ == kDeviceStateSpeaking)
@@ -370,8 +378,8 @@ void Application::StartListening()
         Schedule([this]()
                  {
                      AbortSpeaking(kAbortReasonNone);
-                     // SetListeningMode(kListeningModeManualStop);
-                 });
+                     // 打断后立即开始聆听
+                     SetDeviceState(kDeviceStateListening); });
     }
 }
 
@@ -392,7 +400,17 @@ void Application::StopListening()
              {
         if (device_state_ == kDeviceStateListening) {
             protocol_->SendStopListening();
-            SetDeviceState(kDeviceStateIdle);
+            
+            // 如果检测到了语音输入，先设置思考中状态再切换到 idle
+            if (voice_detected_) {
+                auto display = Board::GetInstance().GetDisplay();
+                SetDeviceState(kDeviceStateIdle);  // 先切换状态
+                display->SetStatus(Lang::Strings::THINKING);  // 再覆盖显示为思考中
+                display->SetEmotion("thinking");
+                voice_detected_ = false;  // 重置标志
+            } else {
+                SetDeviceState(kDeviceStateIdle);  // 没有语音，正常切换
+            }
         } });
 }
 
@@ -465,8 +483,16 @@ void Application::Start()
 
     // Initialize the protocol
     display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
+    display->SetEmotion("loading");
 
-    if (ota_.HasMqttConfig())
+    // 跳过 OTA 时，直接使用 WebSocket（因为 OTA 配置未加载）
+    Settings ws_settings("websocket", false);
+    if (!ws_settings.GetString("url").empty())
+    {
+        ESP_LOGI(TAG, "Using WebSocket protocol (from NVS settings)");
+        protocol_ = std::make_unique<WebsocketProtocol>();
+    }
+    else if (ota_.HasMqttConfig())
     {
         protocol_ = std::make_unique<MqttProtocol>();
     }
@@ -476,8 +502,8 @@ void Application::Start()
     }
     else
     {
-        ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
-        protocol_ = std::make_unique<MqttProtocol>();
+        ESP_LOGW(TAG, "No protocol specified in the OTA config, using WebSocket as default");
+        protocol_ = std::make_unique<WebsocketProtocol>();
     }
 
     protocol_->OnNetworkError([this](const std::string &message)
@@ -504,7 +530,10 @@ void Application::Start()
         std::string states;
         if (thing_manager.GetStatesJson(states, false)) {
             protocol_->SendIotStates(states);
-        } });
+        }
+        // 连接成功后切换回 neutral 表情
+        auto display = Board::GetInstance().GetDisplay();
+        display->SetEmotion("neutral"); });
     protocol_->OnAudioChannelClosed([this, &board]()
                                     {
         board.SetPowerSaveMode(true);
@@ -542,7 +571,7 @@ void Application::Start()
                 if (text != NULL) {
                     ESP_LOGI(TAG, "<< %s", text->valuestring);
                     Schedule([this, display, message = std::string(text->valuestring)]() {
-                        display->SetChatMessage("assistant", message.c_str());
+                        display->SetChatMessage("卡波", message.c_str());
                     });
                 }
             }
@@ -645,7 +674,7 @@ void Application::Start()
                 // Set the chat state to wake word detected
                 protocol_->SendWakeWordDetected(wake_word);
                 ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
-                SetListeningMode(realtime_chat_enabled_ ? kListeningModeManualStop : kListeningModeAutoStop);
+                SetListeningMode(kListeningModeManualStop);
             } else if (device_state_ == kDeviceStateSpeaking) {
                 AbortSpeaking(kAbortReasonWakeWordDetected);
             } else if (device_state_ == kDeviceStateActivating) {
@@ -666,6 +695,24 @@ void Application::Start()
         // Play the success sound to indicate the device is ready
         ResetDecoder();
         PlaySound(Lang::Sounds::P3_SUCCESS);
+    }
+
+    // Pre-establish WebSocket connection on startup to keep it alive
+    // This eliminates connection delay on first interaction
+    if (protocol_ && !protocol_->IsAudioChannelOpened())
+    {
+        ESP_LOGI(TAG, "Pre-establishing WebSocket connection...");
+        display->SetStatus("建立连接...");
+
+        if (protocol_->OpenAudioChannel())
+        {
+            ESP_LOGI(TAG, "WebSocket connection established and will be kept alive");
+            display->SetStatus(Lang::Strings::STANDBY);
+        }
+        else
+        {
+            ESP_LOGW(TAG, "Failed to pre-establish WebSocket connection");
+        }
     }
 
     // Enter the main event loop
@@ -975,10 +1022,18 @@ void Application::SetDeviceState(DeviceState state)
     led->OnStateChanged();
     switch (state)
     {
+    case kDeviceStateStarting:
+        display->SetEmotion("loading");
+        break;
     case kDeviceStateUnknown:
     case kDeviceStateIdle:
-        display->SetStatus(Lang::Strings::STANDBY);
-        display->SetEmotion("neutral");
+        // 只有在没有检测到语音时才设置待命状态
+        // 如果有语音输入，状态会在 StopListening 中设置为思考中
+        if (!voice_detected_)
+        {
+            display->SetStatus(Lang::Strings::STANDBY);
+            display->SetEmotion("neutral");
+        }
         UpdateListeningModeUI();
 #if CONFIG_USE_AUDIO_PROCESSOR
         audio_processor_.Stop();
@@ -989,12 +1044,12 @@ void Application::SetDeviceState(DeviceState state)
         break;
     case kDeviceStateConnecting:
         display->SetStatus(Lang::Strings::CONNECTING);
-        display->SetEmotion("neutral");
+        display->SetEmotion("connecting");
         display->SetChatMessage("system", "");
         break;
     case kDeviceStateListening:
         display->SetStatus(Lang::Strings::LISTENING);
-        display->SetEmotion("neutral");
+        display->SetEmotion("listening");
 
         // Update the IoT states before sending the start listening command
         UpdateIotStates();

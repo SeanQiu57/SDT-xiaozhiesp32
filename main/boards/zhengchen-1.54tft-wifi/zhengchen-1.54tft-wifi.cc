@@ -76,9 +76,13 @@ private:
             GetBacklight()->SetBrightness(1); });
         power_save_timer_->OnExitSleepMode([this]()
                                            {
-            display_->SetChatMessage("system", "");
-            display_->SetEmotion("neutral");
-            GetBacklight()->RestoreBrightness(); });
+            // 使用 Schedule 确保在主事件循环中安全执行，避免在中断上下文中崩溃
+            auto &app = Application::GetInstance();
+            app.Schedule([this]() {
+                display_->SetChatMessage("system", "");
+                display_->SetEmotion("neutral");
+                GetBacklight()->RestoreBrightness();
+            }); });
         power_save_timer_->SetEnabled(true);
     }
 
@@ -96,28 +100,28 @@ private:
 
     void InitializeButtons()
     {
-        // --- BOOT 按钮保持不变 -----------------------------------
-        boot_button_.OnClick([this]()
-                             {
-        power_save_timer_->WakeUp();
-        auto &app = Application::GetInstance();
-        if (app.GetDeviceState() == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
-            ResetWifiConfiguration();
-        }
-        app.ToggleChatState(); });
+        // // --- BOOT 按钮保持不变 -----------------------------------
+        // boot_button_.OnClick([this]()
+        //                      {
+        // power_save_timer_->WakeUp();
+        // auto &app = Application::GetInstance();
+        // if (app.GetDeviceState() == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
+        //     ResetWifiConfiguration();
+        // }
+        // app.ToggleChatState(); });
 
-        boot_button_.OnDoubleClick([this]()
-                                   {
-        power_save_timer_->WakeUp();
-        auto &app = Application::GetInstance();
-        app.SetDeviceState(kDeviceStateWifiConfiguring);
-        ResetWifiConfiguration(); });
+        // boot_button_.OnDoubleClick([this]()
+        //                            {
+        // power_save_timer_->WakeUp();
+        // auto &app = Application::GetInstance();
+        // app.SetDeviceState(kDeviceStateWifiConfiguring);
+        // ResetWifiConfiguration(); });
 
         // ==========================================================
         // 音量 ↑ : ①【短按】切换自动 / 手动聆听模式 ②【长按】音量 +10
         // ----------------------------------------------------------
-        volume_up_button_.OnClick([this]()
-                                  {
+        volume_up_button_.OnLongPress([this]()
+                                      {
             power_save_timer_->WakeUp();
             auto &app = Application::GetInstance();
 
@@ -140,16 +144,16 @@ private:
             static_cast<ZHENGCHEN_LcdDisplay *>(GetDisplay())
                 ->UpdateModeText(new_mode); });
 
-        volume_down_button_.OnClick([this]()
-                                    {
+        volume_down_button_.OnLongPress([this]()
+                                        {
             power_save_timer_->WakeUp();
             auto& app = Application::GetInstance();
             app.SetDeviceState(kDeviceStateWifiConfiguring);
             ResetWifiConfiguration(); });
 
         // Volume‑Up  (长按) → +10 volume (逻辑略，保持原实现)
-        volume_up_button_.OnLongPress([this]()
-                                      {
+        volume_up_button_.OnClick([this]()
+                                  {
             power_save_timer_->WakeUp();
             auto codec  = GetAudioCodec();
             int  volume = codec->output_volume() + 10;
@@ -158,15 +162,23 @@ private:
             GetDisplay()->ShowNotification(Lang::Strings::VOLUME + std::to_string(volume / 10)); });
 
         // =========================
-        // Volume‑Down  → 按下说话 / 松开发送
+        // Volume‑Down  → 按下说话 / 松开发送 (支持打断功能)
         // =========================
         boot_button_.OnPressDown([this]()
                                  {
             power_save_timer_->WakeUp();
             auto &app = Application::GetInstance();
+            auto state = app.GetDeviceState();
+            
+            // 在手动模式下，允许在 Idle 或 Speaking 状态下开始聆听
+            // Speaking 状态下会实现打断功能
+            // 避免在 Starting、WifiConfiguring、Connecting 等状态下操作
             if (app.GetListeningMode() == kListeningModeManualStop) {
-                app.StartListening(); 
-                app.SetDeviceState(kDeviceStateListening);
+                if (state == kDeviceStateIdle || state == kDeviceStateSpeaking) {
+                    app.StartListening(); 
+                } else {
+                    ESP_LOGW(TAG, "Cannot start listening in current state: %d", state);
+                }
             } });
 
         boot_button_.OnPressUp([this]()
@@ -178,8 +190,8 @@ private:
             } });
 
         // Volume‑Down (长按) → –10 volume (逻辑略，保持原实现)
-        volume_down_button_.OnLongPress([this]()
-                                        {
+        volume_down_button_.OnClick([this]()
+                                    {
             power_save_timer_->WakeUp();
             auto codec  = GetAudioCodec();
             int  volume = codec->output_volume() - 10;

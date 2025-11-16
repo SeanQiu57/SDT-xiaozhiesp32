@@ -144,6 +144,10 @@ bool WifiBoard::IsCaptivePortalDetected(std::string *redirect_url)
 
 void WifiBoard::StartNetwork()
 {
+    // 显示 connecting 表情包
+    auto display = Board::GetInstance().GetDisplay();
+    display->SetEmotion("connecting");
+
     // 若 NVS 中设置了强制进入配网模式
     if (wifi_config_mode_)
     {
@@ -151,14 +155,38 @@ void WifiBoard::StartNetwork()
         return;
     }
 
-    // 如果没有保存的 WiFi，进入配网模式
+    // 如果没有保存的 WiFi，尝试添加默认 WiFi 或进入配网模式
     auto &ssid_manager = SsidManager::GetInstance();
     auto ssid_list = ssid_manager.GetSsidList();
     if (ssid_list.empty())
     {
+#ifdef CONFIG_ENABLE_DEFAULT_WIFI
+        // 检查是否已经初始化过默认 WiFi（避免每次启动都写入 Flash）
+        Settings settings("wifi", true);
+        int default_wifi_initialized = settings.GetInt("default_init");
+
+        if (default_wifi_initialized == 0 && strlen(CONFIG_DEFAULT_WIFI_SSID) > 0)
+        {
+            // 首次启动，写入默认 WiFi（仅一次）
+            ESP_LOGI(TAG, "First boot, adding default WiFi: %s", CONFIG_DEFAULT_WIFI_SSID);
+            ssid_manager.AddSsid(CONFIG_DEFAULT_WIFI_SSID, CONFIG_DEFAULT_WIFI_PASSWORD);
+            settings.SetInt("default_init", 1); // 标记已初始化
+            ssid_list = ssid_manager.GetSsidList();
+        }
+        else
+        {
+            // 用户已清空所有 WiFi，进入配网模式
+            ESP_LOGI(TAG, "No saved WiFi and default WiFi already initialized, entering config mode");
+            wifi_config_mode_ = true;
+            EnterWifiConfigMode();
+            return;
+        }
+#else
+        // 没有配置默认 WiFi，直接进入配网模式
         wifi_config_mode_ = true;
         EnterWifiConfigMode();
         return;
+#endif
     }
 
     auto &wifi_station = WifiStation::GetInstance();
@@ -192,27 +220,27 @@ void WifiBoard::StartNetwork()
         return;
     }
 
-    // Step 2: 已连接 WiFi，检测是否被 Captive Portal 拦截
-    std::string redirect_url;
-    if (IsCaptivePortalDetected(&redirect_url))
-    {
-        ESP_LOGW(TAG, "⚠️ 检测到 Captive Portal，认证地址: %s", redirect_url.c_str());
+    // // Step 2: 已连接 WiFi，检测是否被 Captive Portal 拦截
+    // std::string redirect_url;
+    // if (IsCaptivePortalDetected(&redirect_url))
+    // {
+    //     ESP_LOGW(TAG, "⚠️ 检测到 Captive Portal，认证地址: %s", redirect_url.c_str());
 
-        auto display = Board::GetInstance().GetDisplay();
-        display->SetStatus("需要认证");
-        display->SetChatMessage("system", redirect_url.c_str());
+    //     auto display = Board::GetInstance().GetDisplay();
+    //     display->SetStatus("需要认证");
+    //     display->SetChatMessage("system", redirect_url.c_str());
 
-        // TODO: 后续可以弹出二维码或输入用户名密码界面
-        // 可选：进入 WiFi 配网模式
-        // wifi_station.Stop();
-        // wifi_config_mode_ = true;
-        // EnterWifiConfigMode();
-        // return;
-    }
-    else
-    {
-        ESP_LOGI(TAG, "✅ 未被 Captive Portal 拦截，网络可用");
-    }
+    //     // TODO: 后续可以弹出二维码或输入用户名密码界面
+    //     // 可选：进入 WiFi 配网模式
+    //     // wifi_station.Stop();
+    //     // wifi_config_mode_ = true;
+    //     // EnterWifiConfigMode();
+    //     // return;
+    // }
+    // else
+    // {
+    //     ESP_LOGI(TAG, "✅ 未被 Captive Portal 拦截，网络可用");
+    // }
 }
 
 Http *WifiBoard::CreateHttp()
@@ -222,17 +250,9 @@ Http *WifiBoard::CreateHttp()
 
 WebSocket *WifiBoard::CreateWebSocket()
 {
-    Settings settings("websocket", false);
-    std::string url = settings.GetString("url");
-    if (url.find("wss://") == 0)
-    {
-        return new WebSocket(new TlsTransport());
-    }
-    else
-    {
-        return new WebSocket(new TcpTransport());
-    }
-    return nullptr;
+    // 强制使用 TCP (非加密) 传输
+    ESP_LOGI(TAG, "Force using TcpTransport for ws:// connection");
+    return new WebSocket(new TcpTransport());
 }
 
 Mqtt *WifiBoard::CreateMqtt()

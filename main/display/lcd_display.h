@@ -8,6 +8,23 @@
 #include <font_emoji.h>
 
 #include <atomic>
+#include <queue>
+#include <string>
+
+struct ThemeColors
+{
+    lv_color_t background;
+    lv_color_t text;
+    lv_color_t chat_background;
+    lv_color_t user_bubble;
+    lv_color_t assistant_bubble;
+    lv_color_t system_bubble;
+    lv_color_t system_text;
+    lv_color_t border;
+    lv_color_t low_battery;
+};
+
+extern ThemeColors current_theme;
 
 class LcdDisplay : public Display
 {
@@ -20,6 +37,46 @@ protected:
     lv_obj_t *content_ = nullptr;
     lv_obj_t *container_ = nullptr;
     lv_obj_t *side_bar_ = nullptr;
+    lv_obj_t *gif_overlay_ = nullptr;
+    lv_obj_t *gif_player_ = nullptr;
+    lv_obj_t *gif_test_ = nullptr;
+    lv_obj_t *overlay_top_ = nullptr;
+    lv_obj_t *gif_player_top_ = nullptr;
+    // GIF情绪显示（大表情）
+    lv_obj_t *gif_box_ = nullptr; // 装GIF的容器，固定200x200并居中
+    lv_obj_t *gif_obj_ = nullptr; // 真正的lv_gif对象
+                                  // 遮罩,用于遮蔽开始那一帧的绿色背景
+    lv_obj_t *gif_cover_ = nullptr;
+    bool first_frame_pending_ = false;
+    lv_event_dsc_t *gif_draw_evt_dsc_ = nullptr;
+    lv_timer_t *gif_cover_timeout_tmr_ = nullptr;
+
+    lv_obj_t *textbox_ = nullptr;                // 文字框背景
+    lv_obj_t *chat_message_container_ = nullptr; // 对话框容器（圆角矩形）
+
+    // 回调
+    static void GifDrawPostCb_(lv_event_t *e);
+    static void GifCoverTimeoutCb_(lv_timer_t *t);
+
+    void ShowGifCover_();
+    void HideGifCover_();
+    lv_timer_t *gif_timer_ = nullptr;
+    int gif_index_ = -1;
+
+    bool gif_visible_ = false;
+
+    int current_emotion_gif_index_ = -1; // Track current emotion GIF to avoid redundant set_src
+
+    uint64_t last_emotion_set_time_ = 0; // For rate limiting emotion changes
+
+    // 表情切换队列系统
+    std::queue<std::string> emotion_queue_;
+    esp_timer_handle_t emotion_process_timer_ = nullptr;
+    bool is_processing_emotion_ = false;
+    uint64_t next_emotion_process_time_ = 0; // 下次可以处理表情的时间
+
+    void ProcessEmotionQueue_();
+    static void EmotionQueueTimerCb_(void *arg);
 
     DisplayFonts fonts_;
 
@@ -32,15 +89,21 @@ protected:
     LcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel, DisplayFonts fonts)
         : panel_io_(panel_io), panel_(panel), fonts_(fonts) {}
 
+private:
+    void CreateEmotionGifBoxIfNeeded_();
+    void ShowCurrentEmotionGif_();
+    void StartEmotionGifRotation_();
+    void StopEmotionGifRotation_();
+
 public:
     ~LcdDisplay();
+    void HandleGifTimer_();
     virtual void SetEmotion(const char *emotion) override;
     virtual void SetIcon(const char *icon) override;
     virtual void SetListeningModeIndicator(const char *text) override;
     lv_obj_t *listening_mode_label_ = nullptr;
-#if CONFIG_USE_WECHAT_MESSAGE_STYLE
+    void ShowTestGif(bool on);
     virtual void SetChatMessage(const char *role, const char *content) override;
-#endif
 
     // Add theme switching function
     virtual void SetTheme(const std::string &theme_name) override;

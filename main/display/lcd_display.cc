@@ -1,6 +1,8 @@
 #include "lcd_display.h"
-
+#include "lvgl.h"
+#include "E:/xiaozhi-esp32-main/xiaozhi-esp32-main/managed_components/lvgl__lvgl/src/libs/gif/lv_gif.h"
 #include <vector>
+#include <algorithm>
 #include <font_awesome_symbols.h>
 #include <esp_log.h>
 #include <esp_err.h>
@@ -8,11 +10,21 @@
 #include "assets/lang_config.h"
 #include <cstring>
 #include "settings.h"
+#include "assets/emotion_gif/emotion_gif_assets.h"
+#include "gif_player.h"     // 我给你的新头文件
+#define EMO_GIF_DEEP_DIAG 1 // 打印对象 flags/可见性/层级/尺寸
 
+#include <esp_timer.h>
+#include <esp_random.h>
 #include "board.h"
 
 #define TAG "LcdDisplay"
 
+#if LVGL_VERSION_MAJOR >= 9
+#define LV_ACT_SCR lv_screen_active()
+#else
+#define LV_ACT_SCR lv_scr_act()
+#endif
 // Color definitions for dark theme
 #define DARK_BACKGROUND_COLOR lv_color_hex(0x121212)       // Dark background
 #define DARK_TEXT_COLOR lv_color_white()                   // White text
@@ -34,20 +46,66 @@
 #define LIGHT_SYSTEM_TEXT_COLOR lv_color_hex(0x666666)     // Dark gray text
 #define LIGHT_BORDER_COLOR lv_color_hex(0xE0E0E0)          // Light gray border
 #define LIGHT_LOW_BATTERY_COLOR lv_color_black()           // Black for light mode
+// ===== 大表情GIF 资源表 =====
+static const lv_image_dsc_t *kGifList[] = {
+    &greeting,    // 0
+    &happy,       // 1
+    &like,        // 2
+    &loving,      // 3
+    &piece,       // 4
+    &sad,         // 5
+    &shy,         // 6
+    &sleep_gif,   // 7
+    &support,     // 8
+    &weird,       // 9
+    &idol,        // 10
+    &connecting,  // 11
+    &loading,     // 12
+    &listening,   // 13
+    &thinking,    // 14
+    &relaxed,     // 15
+    &angry,       // 16
+    &astonished,  // 17
+    &broken,      // 18
+    &embarrassed, // 19
+    &good,        // 20
+    &grieved,     // 21
+    &happy2,      // 22
+    &impressed,   // 23
+    &loving2,     // 24
+    &loving3,     // 25
+    &sad2,        // 26
+    &support2,    // 27
+    &thankful,    // 28
+    &tired,       // 29
+    &touched,     // 30
+    &winking};    // 31
+static const int kGifCount = sizeof(kGifList) / sizeof(kGifList[0]);
+
+static inline void DumpGifHdr(const lv_image_dsc_t *d)
+{
+    if (!d)
+        return;
+    ESP_LOGI(TAG, "GIF hdr: cf=%d w=%d h=%d data=%p size=%u",
+             (int)d->header.cf, (int)d->header.w, (int)d->header.h,
+             d->data, (unsigned)d->data_size);
+}
+
+static EmotionGifCtx g_emogif; // 简单起见，先按单实例使用
 
 // Theme color structure
-struct ThemeColors
-{
-    lv_color_t background;
-    lv_color_t text;
-    lv_color_t chat_background;
-    lv_color_t user_bubble;
-    lv_color_t assistant_bubble;
-    lv_color_t system_bubble;
-    lv_color_t system_text;
-    lv_color_t border;
-    lv_color_t low_battery;
-};
+// struct ThemeColors  // Moved to header
+// {
+//     lv_color_t background;
+//     lv_color_t text;
+//     lv_color_t chat_background;
+//     lv_color_t user_bubble;
+//     lv_color_t assistant_bubble;
+//     lv_color_t system_bubble;
+//     lv_color_t system_text;
+//     lv_color_t border;
+//     lv_color_t low_battery;
+// };
 
 // Define dark theme colors
 static const ThemeColors DARK_THEME = {
@@ -74,7 +132,8 @@ static const ThemeColors LIGHT_THEME = {
     .low_battery = LIGHT_LOW_BATTERY_COLOR};
 
 // Current theme - initialize based on default config
-static ThemeColors current_theme = LIGHT_THEME;
+// static ThemeColors current_theme = LIGHT_THEME;
+ThemeColors current_theme = LIGHT_THEME;
 
 LV_FONT_DECLARE(font_awesome_30_4);
 
@@ -103,7 +162,7 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
     ESP_LOGI(TAG, "Initialize LVGL port");
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     port_cfg.task_priority = 1;
-    port_cfg.timer_period_ms = 50;
+    port_cfg.timer_period_ms = 10;
     lvgl_port_init(&port_cfg);
 
     ESP_LOGI(TAG, "Adding LCD screen");
@@ -111,7 +170,7 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
         .io_handle = panel_io_,
         .panel_handle = panel_,
         .control_handle = nullptr,
-        .buffer_size = static_cast<uint32_t>(width_ * 10),
+        .buffer_size = static_cast<uint32_t>(width_ * 60),
         .double_buffer = false,
         .trans_size = 0,
         .hres = static_cast<uint32_t>(width_),
@@ -139,6 +198,7 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
         ESP_LOGE(TAG, "Failed to add display");
         return;
     }
+    lv_display_set_default(display_);
 
     if (offset_x != 0 || offset_y != 0)
     {
@@ -181,14 +241,14 @@ RgbLcdDisplay::RgbLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
     ESP_LOGI(TAG, "Initialize LVGL port");
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     port_cfg.task_priority = 1;
-    port_cfg.timer_period_ms = 50;
+    port_cfg.timer_period_ms = 10;
     lvgl_port_init(&port_cfg);
 
     ESP_LOGI(TAG, "Adding LCD screen");
     const lvgl_port_display_cfg_t display_cfg = {
         .io_handle = panel_io_,
         .panel_handle = panel_,
-        .buffer_size = static_cast<uint32_t>(width_ * 10),
+        .buffer_size = static_cast<uint32_t>(width_ * 60),
         .double_buffer = true,
         .hres = static_cast<uint32_t>(width_),
         .vres = static_cast<uint32_t>(height_),
@@ -238,6 +298,16 @@ RgbLcdDisplay::RgbLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
 
 LcdDisplay::~LcdDisplay()
 {
+    EmoGif_StopRotation(&g_emogif);
+
+    // 清理表情处理定时器
+    if (emotion_process_timer_ != nullptr)
+    {
+        esp_timer_stop(emotion_process_timer_);
+        esp_timer_delete(emotion_process_timer_);
+        emotion_process_timer_ = nullptr;
+    }
+
     // 然后再清理 LVGL 对象
     if (content_ != nullptr)
     {
@@ -339,7 +409,7 @@ void LcdDisplay::SetupUI()
     lv_obj_set_style_pad_bottom(status_bar_, 2, 0);
     lv_obj_set_scrollbar_mode(status_bar_, LV_SCROLLBAR_MODE_OFF);
     // 设置状态栏的内容垂直居中
-    lv_obj_set_flex_align(status_bar_, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_align(status_bar_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     // 创建emotion_label_在状态栏最左侧
     emotion_label_ = lv_label_create(status_bar_);
@@ -360,7 +430,7 @@ void LcdDisplay::SetupUI()
     lv_label_set_long_mode(status_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(status_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(status_label_, current_theme.text, 0);
-    lv_label_set_text(status_label_, Lang::Strings::INITIALIZING);
+    lv_label_set_text(status_label_, "");
 
     mute_label_ = lv_label_create(status_bar_);
     lv_label_set_text(mute_label_, "");
@@ -602,12 +672,18 @@ void LcdDisplay::SetupUI()
     lv_obj_set_style_bg_color(container_, current_theme.background, 0);
     lv_obj_set_style_border_color(container_, current_theme.border, 0);
 
+    EmoGif_Init(&g_emogif, content_, (const lv_image_dsc_t **)kGifList, kGifCount, "LcdGIF");
+    EmoGif_CreateIfNeeded(&g_emogif);
     /* Status bar */
-    status_bar_ = lv_obj_create(container_);
+    status_bar_ = lv_obj_create(screen);
     lv_obj_set_size(status_bar_, LV_HOR_RES, fonts_.text_font->line_height);
     lv_obj_set_style_radius(status_bar_, 0, 0);
     lv_obj_set_style_bg_color(status_bar_, current_theme.background, 0);
+    lv_obj_set_style_bg_opa(status_bar_, 180, 0); // 半透明
     lv_obj_set_style_text_color(status_bar_, current_theme.text, 0);
+    lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_FLOATING);
+    lv_obj_set_pos(status_bar_, 0, 0);
+    lv_obj_move_foreground(status_bar_); // 把状态栏放到最上层
 
     /* Content */
     content_ = lv_obj_create(container_);
@@ -622,17 +698,24 @@ void LcdDisplay::SetupUI()
     lv_obj_set_flex_flow(content_, LV_FLEX_FLOW_COLUMN);                                                     // 垂直布局（从上到下）
     lv_obj_set_flex_align(content_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_SPACE_EVENLY); // 子对象居中对齐，等距分布
 
-    emotion_label_ = lv_label_create(content_);
-    lv_obj_set_style_text_font(emotion_label_, &font_awesome_30_4, 0);
-    lv_obj_set_style_text_color(emotion_label_, current_theme.text, 0);
-    lv_label_set_text(emotion_label_, FONT_AWESOME_AI_CHIP);
+    // 移到这里，确保 content_ 已创建
+    EmoGif_Init(&g_emogif, content_, (const lv_image_dsc_t **)kGifList, kGifCount, "LcdGIF");
+    EmoGif_CreateIfNeeded(&g_emogif);
 
-    chat_message_label_ = lv_label_create(content_);
-    lv_label_set_text(chat_message_label_, "");
-    lv_obj_set_width(chat_message_label_, LV_HOR_RES * 0.9);                   // 限制宽度为屏幕宽度的 90%
-    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_WRAP);           // 设置为自动换行模式
-    lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_CENTER, 0); // 设置文本居中对齐
-    lv_obj_set_style_text_color(chat_message_label_, current_theme.text, 0);
+    // emotion_label_ = lv_label_create(content_);
+    // lv_obj_set_style_text_font(emotion_label_, &font_awesome_30_4, 0);
+    // lv_obj_set_style_text_color(emotion_label_, current_theme.text, 0);
+    // lv_label_set_text(emotion_label_, FONT_AWESOME_AI_CHIP);
+
+    // 不启动自动循环播放，由SetEmotion控制显示特定GIF
+    // EmoGif_StartRotation(&g_emogif);
+
+    // chat_message_label_ = lv_label_create(content_);
+    // lv_label_set_text(chat_message_label_, "");
+    // lv_obj_set_width(chat_message_label_, LV_HOR_RES * 0.9);                   // 限制宽度为屏幕宽度的 90%
+    // lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_WRAP);           // 设置为自动换行模式
+    // lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_CENTER, 0); // 设置文本居中对齐
+    // lv_obj_set_style_text_color(chat_message_label_, current_theme.text, 0);
 
     /* Status bar */
     lv_obj_set_flex_flow(status_bar_, LV_FLEX_FLOW_ROW);
@@ -659,7 +742,7 @@ void LcdDisplay::SetupUI()
     lv_label_set_long_mode(status_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(status_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(status_label_, current_theme.text, 0);
-    lv_label_set_text(status_label_, Lang::Strings::INITIALIZING);
+    lv_label_set_text(status_label_, "");
     lv_obj_set_style_text_font(status_label_, fonts_.text_font, 0);
     mute_label_ = lv_label_create(status_bar_);
     lv_label_set_text(mute_label_, "");
@@ -682,17 +765,184 @@ void LcdDisplay::SetupUI()
     lv_obj_set_style_text_color(low_battery_label_, lv_color_white(), 0);
     lv_obj_center(low_battery_label_);
     lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
-    listening_mode_label_ = lv_label_create(lv_scr_act());
+    listening_mode_label_ = lv_label_create(status_bar_);
     // 这里用 text_font，否则中文也出方框
     lv_obj_set_style_text_font(listening_mode_label_, fonts_.text_font, 0);
     lv_obj_set_style_text_color(listening_mode_label_, current_theme.text, 0);
     lv_label_set_text(listening_mode_label_, ""); // 初始空
-    lv_obj_align(listening_mode_label_, LV_ALIGN_BOTTOM_MID, 0, -4);
+    lv_obj_set_style_margin_left(listening_mode_label_, 5, 0);
+    lv_obj_set_style_bg_opa(container_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(content_, LV_OPA_TRANSP, 0);
+
+    // 让容器透明，避免遮挡
+    lv_obj_set_style_bg_opa(container_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(content_, LV_OPA_TRANSP, 0);
+
+    // // 创建textbox背景
+    // textbox_ = lv_obj_create(screen);
+    // lv_obj_set_size(textbox_, LV_HOR_RES, fonts_.text_font->line_height * 2);
+    // lv_obj_align(textbox_, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    // lv_obj_set_style_bg_img_src(textbox_, &text_bg, 0);  // v9 正确函数名：bg_img_src
+    // lv_obj_set_style_bg_opa(textbox_, LV_OPA_TRANSP, 0); // 底色透明，避免黑条
+    // lv_obj_set_style_bg_image_opa(textbox_, 255, 0);     // 背景图不透明
+    // lv_obj_set_style_radius(textbox_, 0, 0);
+    // lv_obj_set_style_border_width(textbox_, 0, 0);
+    // lv_obj_set_style_pad_all(textbox_, 0, 0);
+    // lv_obj_add_flag(textbox_, LV_OBJ_FLAG_FLOATING);
+    // lv_obj_add_flag(textbox_, LV_OBJ_FLAG_HIDDEN);
+
+    // 创建底部对话框容器（圆角矩形）
+    chat_message_container_ = lv_obj_create(screen);
+    // 设置初始大小，后续会在SetChatMessage中动态调整
+    lv_obj_set_size(chat_message_container_, LV_HOR_RES * 0.9, fonts_.text_font->line_height + 6);
+    lv_obj_align(chat_message_container_, LV_ALIGN_BOTTOM_MID, 0, -2); // 减少底部间距
+    lv_obj_set_style_bg_color(chat_message_container_, current_theme.chat_background, 0);
+    lv_obj_set_style_bg_opa(chat_message_container_, LV_OPA_50, 0);
+    lv_obj_set_style_radius(chat_message_container_, 15, 0); // 圆角
+    lv_obj_set_style_border_width(chat_message_container_, 1, 0);
+    lv_obj_set_style_border_color(chat_message_container_, current_theme.border, 0);
+    lv_obj_set_style_pad_all(chat_message_container_, 3, 0); // 减少内边距，更紧凑
+    lv_obj_add_flag(chat_message_container_, LV_OBJ_FLAG_FLOATING);
+    lv_obj_add_flag(chat_message_container_, LV_OBJ_FLAG_HIDDEN);
+
+    // 创建底部对话框标签
+    chat_message_label_ = lv_label_create(chat_message_container_);
+    lv_label_set_text(chat_message_label_, "");
+    lv_obj_set_width(chat_message_label_, LV_PCT(100));
+    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(chat_message_label_, current_theme.text, 0);
+    lv_obj_center(chat_message_label_);
 }
 #endif
 
+void LcdDisplay::SetChatMessage(const char *role, const char *content)
+{
+    DisplayLockGuard lock(this);
+    if (chat_message_label_)
+    {
+        // 如果内容为空，隐藏标签和容器
+        if (strlen(content) == 0)
+        {
+            lv_obj_add_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN);
+            if (chat_message_container_)
+            {
+                lv_obj_add_flag(chat_message_container_, LV_OBJ_FLAG_HIDDEN);
+            }
+            if (textbox_)
+            {
+                lv_obj_add_flag(textbox_, LV_OBJ_FLAG_HIDDEN);
+            }
+            return;
+        }
+
+        std::string text = std::string(role) + ": " + content;
+
+        // 去掉文本中的所有换行符，交给自动换行处理
+        std::string clean_text = text;
+        clean_text.erase(std::remove(clean_text.begin(), clean_text.end(), '\n'), clean_text.end());
+        clean_text.erase(std::remove(clean_text.begin(), clean_text.end(), '\r'), clean_text.end());
+
+        lv_label_set_text(chat_message_label_, clean_text.c_str());
+
+        // 动态调整容器大小以适配文字内容
+        if (chat_message_container_)
+        {
+            // 计算容器的可用宽度（减去padding）
+            lv_coord_t container_width = LV_HOR_RES * 0.9;
+            lv_coord_t text_area_width = container_width - 6; // 减去padding (3*2)
+
+            ESP_LOGI(TAG, "=== Simple Text Height Calculation ===");
+            ESP_LOGI(TAG, "Text: '%s'", clean_text.c_str());
+            ESP_LOGI(TAG, "Text byte length: %zu", clean_text.length());
+
+            // 计算UTF-8字符串的实际字符数（而不是字节数）
+            size_t char_count = 0;
+            for (size_t i = 0; i < clean_text.length();)
+            {
+                char_count++;
+                unsigned char c = clean_text[i];
+                if (c < 0x80)
+                {
+                    i += 1; // ASCII字符，1字节
+                }
+                else if ((c >> 5) == 0x06)
+                {
+                    i += 2; // 2字节UTF-8字符
+                }
+                else if ((c >> 4) == 0x0E)
+                {
+                    i += 3; // 3字节UTF-8字符（中文）
+                }
+                else if ((c >> 3) == 0x1E)
+                {
+                    i += 4; // 4字节UTF-8字符
+                }
+                else
+                {
+                    i += 1; // 无效字符，跳过
+                }
+            }
+
+            ESP_LOGI(TAG, "Actual char count: %zu", char_count);
+            ESP_LOGI(TAG, "Container width: %ld, Text area width: %ld", (long)container_width, (long)text_area_width);
+            ESP_LOGI(TAG, "Font line height: %ld", (long)fonts_.text_font->line_height);
+
+            // 根据实际字符数估算行数
+            // 实际测试每行大约10个字符（包括中英文混合）
+            lv_coord_t chars_per_line = 10; // 基于实际字符数的估算
+
+            size_t estimated_lines = (char_count + chars_per_line - 1) / chars_per_line; // 向上取整
+            if (estimated_lines < 1)
+                estimated_lines = 1; // 至少一行
+
+            ESP_LOGI(TAG, "Chars per line: %ld, Estimated lines: %zu",
+                     (long)chars_per_line, estimated_lines);
+
+            // 计算需要的容器高度（减少padding，让布局更紧凑）
+            lv_coord_t text_height = estimated_lines * fonts_.text_font->line_height;
+            lv_coord_t min_height = fonts_.text_font->line_height + 4;   // 基础高度 + 小padding
+            lv_coord_t new_height = LV_MAX(min_height, text_height + 4); // 文字高度 + 小padding
+
+            ESP_LOGI(TAG, "Estimated text height: %ld, Min height: %ld, Calculated height: %ld",
+                     (long)text_height, (long)min_height, (long)new_height);
+
+            // 限制最大高度，避免容器过大
+            lv_coord_t max_height = LV_VER_RES * 0.8; // 最大不超过屏幕高度的80%
+            new_height = LV_MIN(new_height, max_height);
+
+            ESP_LOGI(TAG, "Max height limit: %ld, Final height: %ld", (long)max_height, (long)new_height);
+
+            // 获取当前容器的尺寸用于比较
+            lv_coord_t old_width = lv_obj_get_width(chat_message_container_);
+            lv_coord_t old_height = lv_obj_get_height(chat_message_container_);
+            ESP_LOGI(TAG, "Old container size: %ldx%ld, New size: %ldx%ld", (long)old_width, (long)old_height, (long)container_width, (long)new_height);
+
+            // 应用新的大小
+            lv_obj_set_size(chat_message_container_, container_width, new_height);
+
+            // 重新对齐到底部
+            lv_obj_align(chat_message_container_, LV_ALIGN_BOTTOM_MID, 0, -2); // 减少底部间距
+
+            ESP_LOGI(TAG, "=== End Text Height Debug ===");
+        }
+
+        lv_obj_clear_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (chat_message_container_)
+    {
+        lv_obj_clear_flag(chat_message_container_, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (textbox_)
+    {
+        lv_obj_clear_flag(textbox_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 void LcdDisplay::SetEmotion(const char *emotion)
 {
+#if CONFIG_USE_WECHAT_MESSAGE_STYLE
+    // 微信消息样式：使用表情符号
     struct Emotion
     {
         const char *icon;
@@ -743,6 +993,237 @@ void LcdDisplay::SetEmotion(const char *emotion)
     else
     {
         lv_label_set_text(emotion_label_, "😶");
+    }
+#else
+    // 非微信消息样式：使用GIF动画 + 队列系统
+
+    // 将表情加入队列
+    ESP_LOGI(TAG, "Queueing emotion: '%s' (queue size: %d)", emotion, (int)emotion_queue_.size());
+    emotion_queue_.push(std::string(emotion));
+
+    // 如果当前没有在处理，立即启动处理
+    if (!is_processing_emotion_)
+    {
+        ProcessEmotionQueue_();
+    }
+
+#endif
+}
+
+// 表情队列处理定时器回调
+void LcdDisplay::EmotionQueueTimerCb_(void *arg)
+{
+    LcdDisplay *display = static_cast<LcdDisplay *>(arg);
+    if (display)
+    {
+        display->ProcessEmotionQueue_();
+    }
+}
+
+// 处理表情队列
+void LcdDisplay::ProcessEmotionQueue_()
+{
+    // 如果队列为空，停止处理
+    if (emotion_queue_.empty())
+    {
+        is_processing_emotion_ = false;
+        if (emotion_process_timer_)
+        {
+            esp_timer_stop(emotion_process_timer_);
+            esp_timer_delete(emotion_process_timer_);
+            emotion_process_timer_ = nullptr;
+        }
+        ESP_LOGI(TAG, "Emotion queue empty, stopping processing");
+        return;
+    }
+
+    // 标记正在处理
+    is_processing_emotion_ = true;
+
+    // 取出队列头部的表情
+    std::string emotion = emotion_queue_.front();
+    emotion_queue_.pop();
+
+    ESP_LOGI(TAG, "Processing emotion from queue: '%s' (remaining: %d)", emotion.c_str(), (int)emotion_queue_.size());
+
+    // 实际的表情设置逻辑
+    struct EmotionMapping
+    {
+        const char *emotion_name;
+        std::vector<int> gif_indices; // 支持多个GIF索引
+
+        // 随机获取一个GIF索引
+        int get_random_gif_index() const
+        {
+            if (gif_indices.empty())
+                return -1;
+            if (gif_indices.size() == 1)
+                return gif_indices[0];
+            // 使用esp_random()生成随机数
+            uint32_t random_val = esp_random();
+            return gif_indices[random_val % gif_indices.size()];
+        }
+    };
+
+    // 情绪到GIF的映射，支持多个GIF索引供随机选择
+    static const std::vector<EmotionMapping> emotion_mappings = {
+        {"neutral", {10}},          // idol, greeting
+        {"happy", {1, 22, 23, 20}}, // happy, happy2, good
+        {"laughing", {22, 28, 1}},  // happy, loving, weird
+        {"funny", {27, 25}},        // shy, weird, like
+        {"sad", {5, 26}},           // sad, sad2
+        {"angry", {16}},            // angry
+        {"crying", {21}},           // sad, grieved
+        {"loving", {3, 24, 25}},    // loving, loving2, loving3
+        {"embarrassed", {19}},      // embarrassed
+        {"surprised", {17}},        // astonished
+        {"shocked", {17, 18}},      // astonished, piece
+        {"thinking", {14}},         // thinking
+        {"winking", {31}},          // winking
+        {"cool", {31, 27, 4}},      // support, piece
+        {"relaxed", {15, 29}},      // relaxed
+        {"delicious", {2, 20, 30}}, // like, happy, good
+        {"kissy", {3, 24, 25}},     // loving, loving2
+        {"confident", {27, 23}},    // support, idol, impressed
+        {"sleepy", {7, 29}},        // sleep, tired
+        {"silly", {19, 18}},        // loving, weird
+        {"confused", {18, 9}},      // like, weird
+        {"connecting", {11}},       // connecting
+        {"loading", {12}},          // loading
+        {"listening", {13}},        // listening
+        {"broken", {18}},           // broken
+        {"grieved", {21}},          // grieved
+        {"impressed", {23, 20}},    // impressed
+        {"support", {8, 27}},       // support, support2
+        {"thankful", {28}},         // thankful
+        {"tired", {29}},            // tired
+        {"touched", {30}}           // touched
+    };
+
+    // 查找匹配的情绪
+    std::string_view emotion_view(emotion);
+    auto it = std::find_if(emotion_mappings.begin(), emotion_mappings.end(),
+                           [&emotion_view](const EmotionMapping &e)
+                           { return e.emotion_name == emotion_view; });
+
+    DisplayLockGuard lock(this);
+
+    // 不隐藏时间栏（status_label_），让GIF从状态栏下方开始显示
+    // if (status_label_)
+    // {
+    //     lv_obj_add_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
+    // }
+
+    // 检查GIF对象是否已初始化
+    if (!g_emogif.gif_box || !g_emogif.gif_obj)
+    {
+        // 尝试补建一次（前提：content_ 已经有了）
+        if (content_)
+        {
+            EmoGif_Init(&g_emogif, content_, (const lv_image_dsc_t **)kGifList, kGifCount, "LcdGIF");
+            EmoGif_CreateIfNeeded(&g_emogif);
+        }
+        if (!g_emogif.gif_box || !g_emogif.gif_obj)
+        {
+            ESP_LOGW(TAG, "GIF objects still not ready (parent=%p), skip", (void *)content_);
+            return;
+        }
+    }
+
+    // 设置GIF容器位置和尺寸（留出顶部状态栏和底部空间）
+    // gif_obj 不设置 size，让 GIF 以固有尺寸 (200x200) 居中显示
+    lv_obj_set_size(g_emogif.gif_box, EMO_GIF_BOX_W, EMO_GIF_BOX_H);
+    lv_obj_center(g_emogif.gif_box);
+
+    // // 显示对话框
+    // if (chat_message_label_)
+    // {
+    //     lv_label_set_text(chat_message_label_, emotion);
+    //     lv_obj_clear_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN);
+    // }
+    // if (chat_message_container_)
+    // {
+    //     lv_obj_clear_flag(chat_message_container_, LV_OBJ_FLAG_HIDDEN);
+    // }
+    // if (textbox_)
+    // {
+    //     lv_obj_clear_flag(textbox_, LV_OBJ_FLAG_HIDDEN);
+    // }
+
+    // 如果找到匹配的情绪，随机选择一个GIF并无限循环播放
+    if (it != emotion_mappings.end())
+    {
+        int gif_index = it->get_random_gif_index();
+
+        if (gif_index < 0 || gif_index >= kGifCount || !kGifList[gif_index])
+        {
+            ESP_LOGW(TAG, "Invalid GIF index %d for emotion '%s'", gif_index, emotion.c_str());
+            gif_index = 10; // 默认使用neutral
+        }
+
+        if (g_emogif.gif_obj)
+        {
+            // 每次都重新设置，不再去重
+            lv_gif_set_src(g_emogif.gif_obj, kGifList[gif_index]);
+            lv_gif_set_loop_count(g_emogif.gif_obj, 0); // 无限循环
+            lv_obj_clear_flag(g_emogif.gif_obj, LV_OBJ_FLAG_HIDDEN);
+
+            current_emotion_gif_index_ = gif_index;
+            last_emotion_set_time_ = esp_timer_get_time();
+            ESP_LOGI(TAG, "✅ Set emotion '%s' to GIF index %d", emotion.c_str(), gif_index);
+        }
+    }
+    else
+    {
+        // 默认显示neutral (idol)，从neutral的映射中随机选择
+        auto neutral_it = std::find_if(emotion_mappings.begin(), emotion_mappings.end(),
+                                       [](const EmotionMapping &e)
+                                       { return std::string(e.emotion_name) == "neutral"; });
+
+        int default_index = 10; // 默认值
+        if (neutral_it != emotion_mappings.end())
+        {
+            default_index = neutral_it->get_random_gif_index();
+            if (default_index < 0 || default_index >= kGifCount)
+            {
+                default_index = 10;
+            }
+        }
+
+        if (default_index == current_emotion_gif_index_)
+        {
+            ESP_LOGI(TAG, "Default emotion 'neutral' (index %d) already set, skipping", default_index);
+        }
+        else if (g_emogif.gif_obj && kGifList[default_index])
+        {
+            lv_gif_set_src(g_emogif.gif_obj, kGifList[default_index]);
+            lv_gif_set_loop_count(g_emogif.gif_obj, 0); // 无限循环
+            lv_obj_clear_flag(g_emogif.gif_obj, LV_OBJ_FLAG_HIDDEN);
+            current_emotion_gif_index_ = default_index;
+            last_emotion_set_time_ = esp_timer_get_time();
+            ESP_LOGW(TAG, "Unknown emotion '%s', defaulting to neutral (index %d)", emotion.c_str(), default_index);
+        }
+    }
+
+    // 如果队列中还有表情，设置 esp_timer 在200ms后处理下一个
+    if (!emotion_queue_.empty())
+    {
+        if (!emotion_process_timer_)
+        {
+            esp_timer_create_args_t timer_args = {
+                .callback = EmotionQueueTimerCb_,
+                .arg = this,
+                .dispatch_method = ESP_TIMER_TASK,
+                .name = "emotion_queue"};
+            esp_timer_create(&timer_args, &emotion_process_timer_);
+        }
+        esp_timer_start_once(emotion_process_timer_, 200000); // 200ms in microseconds
+        ESP_LOGI(TAG, "Scheduled next emotion in 200ms");
+    }
+    else
+    {
+        // 队列空了，下次调用 SetEmotion 时会重新启动处理
+        is_processing_emotion_ = false;
     }
 }
 

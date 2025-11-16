@@ -21,9 +21,45 @@ set(SOURCES "audio_codecs/audio_codec.cc"
             "settings.cc"
             "background_task.cc"
             "main.cc"
+            "assets/emotion_gif/angry.c"
+            "assets/emotion_gif/astonished.c"
+            "assets/emotion_gif/broken.c"
+            "assets/emotion_gif/connecting.c"
+            "assets/emotion_gif/embarrassed.c"
+            "assets/emotion_gif/good.c"
+            "assets/emotion_gif/greeting.c"
+            "assets/emotion_gif/grieved.c"
+            "assets/emotion_gif/happy.c"
+            "assets/emotion_gif/happy2.c"
+            "assets/emotion_gif/idol.c"
+            "assets/emotion_gif/impressed.c"
+            "assets/emotion_gif/like.c"
+            "assets/emotion_gif/listening.c"
+            "assets/emotion_gif/loading.c"
+            "assets/emotion_gif/loving.c"
+            "assets/emotion_gif/loving2.c"
+            "assets/emotion_gif/loving3.c"
+            "assets/emotion_gif/piece.c"
+            "assets/emotion_gif/relaxed.c"
+            "assets/emotion_gif/sad.c"
+            "assets/emotion_gif/sad2.c"
+            "assets/emotion_gif/shy.c"
+            "assets/emotion_gif/sleep.c"
+            "assets/emotion_gif/support.c"
+            "assets/emotion_gif/support2.c"
+            "assets/emotion_gif/text_bg.c"
+            "assets/emotion_gif/thankful.c"
+            "assets/emotion_gif/thinking.c"
+            "assets/emotion_gif/tired.c"
+            "assets/emotion_gif/touched.c"
+            "assets/emotion_gif/weird.c"
+            "assets/emotion_gif/winking.c"
+            "assets/emotion_gif/emotion_gif_assets.h"
             )
 
-set(INCLUDE_DIRS "." "display" "audio_codecs" "protocols" "audio_processing")
+
+set(INCLUDE_DIRS
+    "." "display" "audio_codecs" "protocols" "audio_processing")
 
 # 添加 IOT 相关文件
 file(GLOB IOT_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/iot/things/*.cc)

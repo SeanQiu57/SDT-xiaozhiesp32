@@ -7,29 +7,36 @@
 #include <cstring>
 #include <cJSON.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <arpa/inet.h>
 #include "assets/lang_config.h"
 
 #define TAG "WS"
 
-WebsocketProtocol::WebsocketProtocol() {
+WebsocketProtocol::WebsocketProtocol()
+{
     event_group_handle_ = xEventGroupCreate();
 }
 
-WebsocketProtocol::~WebsocketProtocol() {
-    if (websocket_ != nullptr) {
+WebsocketProtocol::~WebsocketProtocol()
+{
+    if (websocket_ != nullptr)
+    {
         delete websocket_;
     }
     vEventGroupDelete(event_group_handle_);
 }
 
-bool WebsocketProtocol::Start() {
+bool WebsocketProtocol::Start()
+{
     // Only connect to server when audio channel is needed
     return true;
 }
 
-void WebsocketProtocol::SendAudio(const std::vector<uint8_t>& data) {
-    if (websocket_ == nullptr) {
+void WebsocketProtocol::SendAudio(const std::vector<uint8_t> &data)
+{
+    if (websocket_ == nullptr)
+    {
         return;
     }
 
@@ -38,12 +45,15 @@ void WebsocketProtocol::SendAudio(const std::vector<uint8_t>& data) {
     busy_sending_audio_ = false;
 }
 
-bool WebsocketProtocol::SendText(const std::string& text) {
-    if (websocket_ == nullptr) {
+bool WebsocketProtocol::SendText(const std::string &text)
+{
+    if (websocket_ == nullptr)
+    {
         return false;
     }
 
-    if (!websocket_->Send(text)) {
+    if (!websocket_->Send(text))
+    {
         ESP_LOGE(TAG, "Failed to send text: %s", text.c_str());
         SetError(Lang::Strings::SERVER_ERROR);
         return false;
@@ -52,41 +62,75 @@ bool WebsocketProtocol::SendText(const std::string& text) {
     return true;
 }
 
-bool WebsocketProtocol::IsAudioChannelOpened() const {
+bool WebsocketProtocol::IsAudioChannelOpened() const
+{
     return websocket_ != nullptr && websocket_->IsConnected() && !error_occurred_ && !IsTimeout();
 }
 
-void WebsocketProtocol::CloseAudioChannel() {
-    if (websocket_ != nullptr) {
+void WebsocketProtocol::CloseAudioChannel()
+{
+    if (websocket_ != nullptr)
+    {
         delete websocket_;
         websocket_ = nullptr;
     }
 }
 
-bool WebsocketProtocol::OpenAudioChannel() {
-    if (websocket_ != nullptr) {
+bool WebsocketProtocol::OpenAudioChannel()
+{
+    int64_t func_start = esp_timer_get_time();
+    ESP_LOGI(TAG, "[PERF] ===== OpenAudioChannel Function Entry =====");
+
+    int64_t t0 = esp_timer_get_time();
+    if (websocket_ != nullptr)
+    {
         delete websocket_;
     }
+    ESP_LOGI(TAG, "[PERF] Delete old websocket: %lld us", esp_timer_get_time() - t0);
 
+    int64_t t1 = esp_timer_get_time();
     Settings settings("websocket", false);
     std::string url = settings.GetString("url");
     std::string token = settings.GetString("token");
 
-    busy_sending_audio_ = false;
-    error_occurred_ = false;
-    
-    // If token not starts with "Bearer " or "bearer ", add it
-    if (token.empty() || (token.find("Bearer ") != 0 && token.find("bearer ") != 0)) {
-        token = "Bearer " + token;
+    // 强制使用 ws:// 而不是 wss://
+    url = "ws://lee.seangaming.site:8000/xiaozhi/v1/";
+    ESP_LOGI(TAG, "Force using ws:// URL: %s", url.c_str());
+
+    if (token.empty())
+    {
+        token = "Bearer ";
+        ESP_LOGI(TAG, "Using empty token");
     }
 
+    ESP_LOGI(TAG, "[PERF] Load settings: %lld us", esp_timer_get_time() - t1);
+
+    int64_t t2 = esp_timer_get_time();
+    busy_sending_audio_ = false;
+    error_occurred_ = false;
+    last_incoming_time_ = std::chrono::steady_clock::now(); // Initialize timeout timer
+
+    // If token not starts with "Bearer " or "bearer ", add it
+    if (token.empty() || (token.find("Bearer ") != 0 && token.find("bearer ") != 0))
+    {
+        token = "Bearer " + token;
+    }
+    ESP_LOGI(TAG, "[PERF] Prepare token: %lld us", esp_timer_get_time() - t2);
+
+    int64_t t3 = esp_timer_get_time();
     websocket_ = Board::GetInstance().CreateWebSocket();
+    ESP_LOGI(TAG, "[PERF] CreateWebSocket: %lld us", esp_timer_get_time() - t3);
+
+    int64_t t4 = esp_timer_get_time();
     websocket_->SetHeader("Authorization", token.c_str());
     websocket_->SetHeader("Protocol-Version", "1");
     websocket_->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
     websocket_->SetHeader("Client-Id", Board::GetInstance().GetUuid().c_str());
+    ESP_LOGI(TAG, "[PERF] Set headers: %lld us", esp_timer_get_time() - t4);
 
-    websocket_->OnData([this](const char* data, size_t len, bool binary) {
+    int64_t t5 = esp_timer_get_time();
+    websocket_->OnData([this](const char *data, size_t len, bool binary)
+                       {
         if (binary) {
             if (on_incoming_audio_ != nullptr) {
                 on_incoming_audio_(std::vector<uint8_t>((uint8_t*)data, (uint8_t*)data + len));
@@ -108,24 +152,31 @@ bool WebsocketProtocol::OpenAudioChannel() {
             }
             cJSON_Delete(root);
         }
-        last_incoming_time_ = std::chrono::steady_clock::now();
-    });
+        last_incoming_time_ = std::chrono::steady_clock::now(); });
 
-    websocket_->OnDisconnected([this]() {
+    websocket_->OnDisconnected([this]()
+                               {
         ESP_LOGI(TAG, "Websocket disconnected");
         if (on_audio_channel_closed_ != nullptr) {
             on_audio_channel_closed_();
-        }
-    });
+        } });
+    ESP_LOGI(TAG, "[PERF] Register callbacks: %lld us", esp_timer_get_time() - t5);
 
+    int64_t protocol_start = esp_timer_get_time();
+    ESP_LOGI(TAG, "[PERF] ----- Starting Connection Phase -----");
     ESP_LOGI(TAG, "Connecting to websocket server: %s with token: %s", url.c_str(), token.c_str());
-    if (!websocket_->Connect(url.c_str())) {
+
+    int64_t t_connect = esp_timer_get_time();
+    if (!websocket_->Connect(url.c_str()))
+    {
         ESP_LOGE(TAG, "Failed to connect to websocket server");
         SetError(Lang::Strings::SERVER_NOT_FOUND);
         return false;
     }
+    ESP_LOGI(TAG, "[PERF] WebSocket->Connect(): %lld us (%.2f ms)", esp_timer_get_time() - t_connect, (esp_timer_get_time() - t_connect) / 1000.0);
 
     // Send hello message to describe the client
+    int64_t t_hello = esp_timer_get_time();
     // keys: message type, version, audio_params (format, sample_rate, channels)
     std::string message = "{";
     message += "\"type\":\"hello\",";
@@ -134,40 +185,56 @@ bool WebsocketProtocol::OpenAudioChannel() {
     message += "\"audio_params\":{";
     message += "\"format\":\"opus\", \"sample_rate\":16000, \"channels\":1, \"frame_duration\":" + std::to_string(OPUS_FRAME_DURATION_MS);
     message += "}}";
-    if (!SendText(message)) {
+    if (!SendText(message))
+    {
         return false;
     }
+    ESP_LOGI(TAG, "[PERF] Send hello message: %lld us", esp_timer_get_time() - t_hello);
 
     // Wait for server hello
+    int64_t t_wait = esp_timer_get_time();
+    ESP_LOGI(TAG, "[PERF] Waiting for server hello...");
     EventBits_t bits = xEventGroupWaitBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT, pdTRUE, pdFALSE, pdMS_TO_TICKS(10000));
-    if (!(bits & WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT)) {
+    if (!(bits & WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT))
+    {
         ESP_LOGE(TAG, "Failed to receive server hello");
         SetError(Lang::Strings::SERVER_TIMEOUT);
         return false;
     }
+    ESP_LOGI(TAG, "[PERF] Server hello received: %lld us (%.2f ms)", esp_timer_get_time() - t_wait, (esp_timer_get_time() - t_wait) / 1000.0);
 
-    if (on_audio_channel_opened_ != nullptr) {
+    if (on_audio_channel_opened_ != nullptr)
+    {
         on_audio_channel_opened_();
     }
 
+    int64_t total = esp_timer_get_time() - protocol_start;
+    int64_t func_total = esp_timer_get_time() - func_start;
+    ESP_LOGI(TAG, "[PERF] OpenAudioChannel connection phase: %lld us (%.2f ms)", total, total / 1000.0);
+    ESP_LOGI(TAG, "[PERF] ===== OpenAudioChannel Function Total: %lld us (%.2f ms) =====", func_total, func_total / 1000.0);
     return true;
 }
 
-void WebsocketProtocol::ParseServerHello(const cJSON* root) {
+void WebsocketProtocol::ParseServerHello(const cJSON *root)
+{
     auto transport = cJSON_GetObjectItem(root, "transport");
-    if (transport == nullptr || strcmp(transport->valuestring, "websocket") != 0) {
+    if (transport == nullptr || strcmp(transport->valuestring, "websocket") != 0)
+    {
         ESP_LOGE(TAG, "Unsupported transport: %s", transport->valuestring);
         return;
     }
 
     auto audio_params = cJSON_GetObjectItem(root, "audio_params");
-    if (audio_params != NULL) {
+    if (audio_params != NULL)
+    {
         auto sample_rate = cJSON_GetObjectItem(audio_params, "sample_rate");
-        if (sample_rate != NULL) {
+        if (sample_rate != NULL)
+        {
             server_sample_rate_ = sample_rate->valueint;
         }
         auto frame_duration = cJSON_GetObjectItem(audio_params, "frame_duration");
-        if (frame_duration != NULL) {
+        if (frame_duration != NULL)
+        {
             server_frame_duration_ = frame_duration->valueint;
         }
     }
